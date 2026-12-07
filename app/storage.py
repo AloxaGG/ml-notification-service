@@ -39,6 +39,14 @@ CREATED = "created"
 DUPLICATE = "duplicate"
 
 
+class StorageUnavailable(Exception):
+    """Хранилище не может принять запись. ``reason`` — безопасный код причины."""
+
+    def __init__(self, reason: str, detail: str):
+        super().__init__(detail)
+        self.reason = reason
+
+
 class MessageConflict(Exception):
     """message_id уже обработан с другим содержимым."""
 
@@ -79,10 +87,44 @@ def atomic_write_text(path: Path, content: str) -> None:
 class MessageStorage:
     """Файлы сообщений и реестр обработанных идентификаторов."""
 
-    def __init__(self, message_dir: Path, processed_ids_path: Path):
+    def __init__(self, message_dir: Path, processed_ids_path: Path, mode: str = "normal"):
         self.message_dir = Path(message_dir)
         self.processed_ids_path = Path(processed_ids_path)
+        self.mode = mode
         self._lock = threading.Lock()
+
+    def prepare(self) -> None:
+        """Создаёт каталоги при запуске сервиса (не в проверке готовности)."""
+        if self.mode == "unavailable":
+            return
+        self.message_dir.mkdir(parents=True, exist_ok=True)
+        self.processed_ids_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def check_ready(self) -> None:
+        """Проверка готовности без побочных эффектов.
+
+        Ничего не создаёт и не меняет: только проверяет, что каталог сообщений
+        и каталог реестра существуют и доступны на запись, а реестр (если он
+        уже есть) читается как JSON. При отказе — ``StorageUnavailable`` с
+        коротким кодом причины; подробности (пути) остаются в сообщении для
+        журнала и в ответ не попадают.
+        """
+        if self.mode == "unavailable":
+            raise StorageUnavailable(
+                "storage_unavailable", "включён учебный режим NOTIFICATION_STORAGE_MODE=unavailable"
+            )
+        for directory in (self.message_dir, self.processed_ids_path.parent):
+            if not directory.is_dir() or not os.access(directory, os.W_OK):
+                raise StorageUnavailable(
+                    "storage_unavailable", f"каталог недоступен для записи: {directory}"
+                )
+        if self.processed_ids_path.exists():
+            try:
+                self.load_registry()
+            except (OSError, ValueError) as error:
+                raise StorageUnavailable(
+                    "registry_unreadable", f"реестр не читается: {type(error).__name__}"
+                ) from error
 
     # --- реестр ---------------------------------------------------------
     def load_registry(self) -> dict:
@@ -116,6 +158,11 @@ class MessageStorage:
     ) -> StoreResult:
         message_id = str(uuid.UUID(str(message_id)))
         digest = content_digest(text, recipient)
+        if self.mode == "unavailable":
+            # Учебный отказ: запись не выполняется, файлы и реестр не меняются.
+            raise StorageUnavailable(
+                "storage_unavailable", "включён учебный режим NOTIFICATION_STORAGE_MODE=unavailable"
+            )
 
         with self._lock:
             registry = self.load_registry()

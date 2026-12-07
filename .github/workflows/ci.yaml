@@ -39,4 +39,12 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8001/notifications -H 'Content-Type: application/json' -d "$BODY")" = 201
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8001/notifications -H 'Content-Type: application/json' -d "$BODY")" = 200
           test "$(docker exec notify ls /app/var/messages | wc -l)" = 1
+          curl -fs http://localhost:8001/ready
           docker rm -f notify
+          # учебный отказ: процесс жив, но не готов, запись не выполняется
+          docker run -d --name notify-down -p 8002:8001 -e NOTIFICATION_STORAGE_MODE=unavailable ml-notify:${{ github.sha }}
+          for i in $(seq 1 20); do curl -fs http://localhost:8002/health && break; sleep 2; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8002/ready)" = 503
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8002/notifications -H 'Content-Type: application/json' -d "$BODY")" = 503
+          test "$(docker exec notify-down ls /app/var/messages | wc -l)" = 0
+          docker rm -f notify-down

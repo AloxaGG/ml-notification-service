@@ -5,7 +5,8 @@
 
 Маршруты:
     POST /notifications — сохранить сообщение (идемпотентно по message_id);
-    GET  /health        — процесс жив и отвечает;
+    GET  /health        — процесс жив и отвечает (ничего не проверяет снаружи);
+    GET  /ready         — хранилище доступно и сервис может принять запрос;
     GET  /metrics       — метрики в формате Prometheus;
     GET  /docs, /openapi.json — документация.
 
@@ -27,8 +28,9 @@ from app.schemas import (
     HealthResponse,
     NotificationRequest,
     NotificationResponse,
+    ReadyResponse,
 )
-from app.storage import CREATED, MessageConflict, MessageStorage
+from app.storage import CREATED, MessageConflict, MessageStorage, StorageUnavailable
 
 DESCRIPTION = """
 Сервис принимает сообщения и сохраняет каждое в отдельный текстовый файл.
@@ -44,10 +46,13 @@ NOTIFICATIONS_PATH = "/notifications"
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     setup_logging(SERVICE_NAME, settings.log_level)
-    storage = MessageStorage(settings.message_dir, settings.processed_ids_path)
+    storage = MessageStorage(
+        settings.message_dir, settings.processed_ids_path, mode=settings.storage_mode
+    )
+    storage.prepare()
     metrics = Metrics(SERVICE_NAME)
 
-    app = FastAPI(title="Notification Service", description=DESCRIPTION, version="1.1.0")
+    app = FastAPI(title="Notification Service", description=DESCRIPTION, version="1.2.0")
     app.state.settings = settings
     app.state.storage = storage
     app.state.metrics = metrics
@@ -61,10 +66,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.state.reason = "invalid_request"
         return await request_validation_exception_handler(request, exc)
 
+    if settings.storage_mode != "normal":
+        log_event(logging.WARNING, "storage_mode", mode=settings.storage_mode)
+
     @app.get("/health", response_model=HealthResponse, tags=["service"])
     def health() -> HealthResponse:
-        """Процесс жив и HTTP-приложение отвечает."""
+        """Процесс жив и HTTP-приложение отвечает.
+
+        Не обращается к хранилищу и другим сервисам и ничего не создаёт:
+        отказ хранилища ухудшает готовность (/ready), но не «живость».
+        """
         return HealthResponse(status="ok")
+
+    @app.get(
+        "/ready",
+        response_model=ReadyResponse,
+        tags=["service"],
+        responses={503: {"model": ReadyResponse, "description": "Хранилище недоступно"}},
+    )
+    def ready(http_request: Request):
+        """Готов ли сервис принять POST /notifications.
+
+        Проверяет каталог сообщений и реестр обработанных ID без записи
+        файлов. В ответе 503 — только короткий код причины; путь и
+        подробности уходят в журнал.
+        """
+        try:
+            storage.check_ready()
+        except StorageUnavailable as error:
+            http_request.state.error_type = "system"
+            http_request.state.reason = error.reason
+            log_event(logging.WARNING, "readiness_failed", reason=error.reason, detail=str(error))
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"status": "not_ready", "reason": error.reason},
+            )
+        return ReadyResponse(status="ready")
 
     @app.post(
         NOTIFICATIONS_PATH,
@@ -76,6 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             200: {"model": NotificationResponse, "description": "Повтор: файл уже создан"},
             409: {"model": ErrorResponse, "description": "Тот же message_id, другое содержимое"},
             500: {"model": ErrorResponse, "description": "Хранилище не приняло запись"},
+            503: {"model": ErrorResponse, "description": "Хранилище недоступно"},
         },
     )
     def create_notification(
@@ -99,6 +137,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 content={
                     "status": "conflict",
                     "detail": f"message_id {message_id} уже обработан с другим содержимым",
+                },
+            )
+        except StorageUnavailable as error:
+            metrics.notification_requests.labels(outcome="error").inc()
+            http_request.state.error_type = "system"
+            http_request.state.reason = error.reason
+            log_event(
+                logging.ERROR,
+                "notification_failed",
+                message_id=message_id,
+                error_type="system",
+                reason=error.reason,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={
+                    "status": "error",
+                    "reason": error.reason,
+                    "detail": "хранилище сообщений недоступно, сообщение не сохранено",
                 },
             )
         except OSError as error:
