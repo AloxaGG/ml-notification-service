@@ -92,6 +92,7 @@ UUID4), возвращается в ответе и попадает в кажд
 
 | Событие | Уровень |
 | --- | --- |
+| `settings_loaded` — фактические пути и режим хранилища при запуске | DEBUG |
 | `notification_created`, `http_request` (успех) | INFO |
 | `notification_duplicate` — повтор без нового файла | WARNING |
 | `notification_conflict` (`error_type=user`), `notification_failed` (`error_type=system`), `http_request` со статусом ≥ 400 | ERROR |

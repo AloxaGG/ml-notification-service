@@ -50,9 +50,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.message_dir, settings.processed_ids_path, mode=settings.storage_mode
     )
     storage.prepare()
+    # Фактические параметры видны только при LOG_LEVEL=DEBUG: так проверяется,
+    # что файл настроек (env_file из Ansible) действительно дошёл до процесса.
+    log_event(logging.DEBUG, "settings_loaded", log_level=settings.log_level.upper(),
+              message_dir=str(settings.message_dir),
+              processed_ids_path=str(settings.processed_ids_path),
+              storage_mode=settings.storage_mode)
     metrics = Metrics(SERVICE_NAME)
 
-    app = FastAPI(title="Notification Service", description=DESCRIPTION, version="1.2.0")
+    app = FastAPI(title="Notification Service", description=DESCRIPTION, version="1.3.0")
     app.state.settings = settings
     app.state.storage = storage
     app.state.metrics = metrics
