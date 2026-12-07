@@ -40,7 +40,7 @@ Content-Type: application/json
 | Тот же `message_id`, другой текст или получатель | `409 Conflict`, `{"status":"conflict","detail":…}` | новый файл не создаётся, реестр не меняется |
 | `message_id` не UUID, пустой текст, лишние поля | `422` | файлов нет |
 
-`GET /health` — процесс жив и отвечает. Документация: `/docs`, `/openapi.json`.
+`GET /health` — процесс жив и отвечает, `GET /metrics` — метрики Prometheus. Документация: `/docs`, `/openapi.json`.
 
 ## Хранилище и идемпотентность
 
@@ -77,6 +77,42 @@ SHA-256 содержимого (`text` + `recipient`). Решение прини
 `threading.Lock`; файлы пишутся через временный файл и `os.replace`. Сервис
 рассчитан на один процесс (одну реплику).
 
+## Журнал и метрики
+
+Сервис пишет журнал в stdout в формате JSON Lines и отдаёт метрики Prometheus
+на `GET /metrics` (модуль [`app/observability.py`](app/observability.py)).
+
+Заголовок `X-Request-ID` принимается от сервиса предсказаний (или создаётся
+UUID4), возвращается в ответе и попадает в каждую запись журнала — так записи
+двух сервисов связываются по одному `request_id`.
+
+```json
+{"timestamp":"2026-12-07T18:30:01.120+00:00","level":"WARNING","service":"notification-service","event":"notification_duplicate","request_id":"req-p12-1","message_id":"d290f1ee-6c54-4b01-90e6-d701748f0851","filename":"d290f1ee-6c54-4b01-90e6-d701748f0851.txt"}
+```
+
+| Событие | Уровень |
+| --- | --- |
+| `notification_created`, `http_request` (успех) | INFO |
+| `notification_duplicate` — повтор без нового файла | WARNING |
+| `notification_conflict` (`error_type=user`), `notification_failed` (`error_type=system`), `http_request` со статусом ≥ 400 | ERROR |
+
+Текст сообщения в журнал не пишется — только `message_id`, имя файла и коды причин.
+
+| Метрика | Метки |
+| --- | --- |
+| `api_http_requests_total` | `service`, `route`, `method`, `status_class` |
+| `api_http_request_duration_seconds` (гистограмма) | `service`, `route`, `method` |
+| `notification_requests_total` | `outcome`: created, duplicate, conflict, error |
+| `notification_files_created_total` | — |
+
+`request_id`, `message_id` и текст в метки не попадают. Уровень журнала —
+`LOG_LEVEL` (по умолчанию INFO). Access-лог uvicorn отключается флагом
+`--no-access-log`:
+
+```bash
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8021 --no-access-log
+```
+
 ## Конфигурация
 
 | Переменная | По умолчанию | Назначение |
@@ -84,6 +120,7 @@ SHA-256 содержимого (`text` + `recipient`). Решение прини
 | `DATA_DIR` | `<корень>/var` (в образе `/app/var`) | общий каталог состояния |
 | `MESSAGE_DIR` | `$DATA_DIR/messages` | файлы сообщений |
 | `PROCESSED_IDS_PATH` | `$DATA_DIR/processed_ids.json` | реестр обработанных ID |
+| `LOG_LEVEL` | `INFO` | уровень JSON-журнала |
 
 Оба пути по умолчанию лежат в `DATA_DIR`: в контейнере достаточно подключить к
 `/app/var` один том, чтобы сохранить и сообщения, и реестр.
@@ -114,5 +151,7 @@ ls var/messages                                                     # один �
 `tests/test_notifications.py`: первый запрос (файл и запись в реестре),
 повтор (`duplicate`, список файлов не меняется), конфликт (409, файл и реестр
 не меняются), небезопасные `message_id`, неверное тело запроса, сохранение
-состояния после перезапуска приложения. Каждый тест работает во временном
-каталоге.
+состояния после перезапуска приложения. `tests/test_observability.py`:
+`X-Request-ID`, поля JSON-журнала и уровни событий, формат `/metrics`, рост
+счётчиков outcome и отсутствие уникальных значений в метках. Каждый тест
+работает во временном каталоге и с собственным реестром метрик.

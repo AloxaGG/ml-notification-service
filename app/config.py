@@ -8,6 +8,7 @@
 | DATA_DIR              | <корень проекта>/var              | общий каталог состояния сервиса   |
 | MESSAGE_DIR           | $DATA_DIR/messages                | файлы сообщений                   |
 | PROCESSED_IDS_PATH    | $DATA_DIR/processed_ids.json      | реестр обработанных message_id    |
+| LOG_LEVEL             | INFO                              | уровень JSON-журнала              |
 
 Оба пути по умолчанию лежат внутри DATA_DIR: в контейнере достаточно
 подключить к нему один том, чтобы сохранить и сообщения, и реестр.
@@ -25,6 +26,7 @@ SERVICE_NAME = "notification-service"
 class Settings:
     message_dir: Path
     processed_ids_path: Path
+    log_level: str = "INFO"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -34,4 +36,5 @@ class Settings:
             processed_ids_path=Path(
                 os.getenv("PROCESSED_IDS_PATH") or data_dir / "processed_ids.json"
             ),
+            log_level=os.getenv("LOG_LEVEL") or "INFO",
         )
