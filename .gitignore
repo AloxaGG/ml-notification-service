@@ -1,0 +1,14 @@
+# Виртуальные окружения и кэши
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.idea/
+.vscode/
+
+# Состояние сервиса: каталог остается, сообщения и реестр — локальные
+var/*
+!var/messages/
+var/messages/*
+!var/messages/.gitkeep
