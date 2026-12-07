@@ -22,6 +22,22 @@ def client(settings):
 
 
 @pytest.fixture
+def unavailable_settings(settings):
+    """Те же каталоги, но включён учебный отказ хранилища."""
+    return Settings(
+        message_dir=settings.message_dir,
+        processed_ids_path=settings.processed_ids_path,
+        storage_mode="unavailable",
+    )
+
+
+@pytest.fixture
+def unavailable_client(unavailable_settings):
+    with TestClient(create_app(unavailable_settings)) as test_client:
+        yield test_client
+
+
+@pytest.fixture
 def message_files(settings):
     """Список файлов сообщений на текущий момент."""
     def _files():
