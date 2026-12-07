@@ -6,7 +6,10 @@ import uuid
 
 from prometheus_client.parser import text_string_to_metric_families
 
-from app.config import SERVICE_NAME
+from fastapi.testclient import TestClient
+
+from app.config import SERVICE_NAME, Settings
+from app.main import create_app
 from app.observability import LOGGER_NAME, JsonLinesFormatter
 
 MESSAGE_ID = "d290f1ee-6c54-4b01-90e6-d701748f0851"
@@ -151,3 +154,26 @@ def test_labels_contain_no_unique_values(client):
         assert "req-unique-777" not in line
         assert "Предсказание" not in line
     assert 'route="unmatched"' in text
+
+
+# --- уровень журнала ---------------------------------------------------------
+
+
+def test_debug_level_logs_effective_settings(settings, caplog):
+    debug = Settings(message_dir=settings.message_dir,
+                     processed_ids_path=settings.processed_ids_path, log_level="debug")
+    with TestClient(create_app(debug)):
+        pass
+
+    (entry,) = [e for e in json_logs(caplog) if e["event"] == "settings_loaded"]
+    assert entry["level"] == "DEBUG"
+    assert entry["log_level"] == "DEBUG"
+    assert entry["message_dir"] == str(settings.message_dir)
+    assert entry["processed_ids_path"] == str(settings.processed_ids_path)
+
+
+def test_info_level_hides_debug_settings(settings, caplog):
+    with TestClient(create_app(settings)):
+        pass
+
+    assert not [e for e in json_logs(caplog) if e["event"] == "settings_loaded"]
