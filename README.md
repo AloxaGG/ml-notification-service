@@ -40,7 +40,7 @@ Content-Type: application/json
 | Тот же `message_id`, другой текст или получатель | `409 Conflict`, `{"status":"conflict","detail":…}` | новый файл не создаётся, реестр не меняется |
 | `message_id` не UUID, пустой текст, лишние поля | `422` | файлов нет |
 
-`GET /health` — процесс жив и отвечает, `GET /metrics` — метрики Prometheus. Документация: `/docs`, `/openapi.json`.
+`GET /health` — процесс жив и отвечает, `GET /ready` — готовность хранилища, `GET /metrics` — метрики Prometheus. Документация: `/docs`, `/openapi.json`.
 
 ## Хранилище и идемпотентность
 
@@ -113,6 +113,32 @@ UUID4), возвращается в ответе и попадает в кажд
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8021 --no-access-log
 ```
 
+## Health, readiness и учебный отказ
+
+| Endpoint | Ответ |
+| --- | --- |
+| `GET /health` | всегда 200 `{"status":"ok"}`, пока процесс жив; хранилище не проверяет |
+| `GET /ready` | 200 `{"status":"ready"}`, если каталог сообщений и каталог реестра доступны на запись, а реестр читается; иначе 503 `{"status":"not_ready","reason":…}` |
+
+Проверка готовности ничего не создаёт и не меняет: файлы сообщений и
+`processed_ids.json` не трогаются, каталоги создаются один раз при запуске
+сервиса. В ответе 503 — только код причины (`storage_unavailable`,
+`registry_unreadable`), путь к каталогу остаётся в журнале (событие
+`readiness_failed`).
+
+`NOTIFICATION_STORAGE_MODE=unavailable` — учебный отказ без изменения прав
+Windows и системной конфигурации:
+
+- `/health` — 200, `/ready` — 503 `storage_unavailable`;
+- `POST /notifications` — 503 `storage_unavailable`, файл и реестр не меняются;
+- журнал: `notification_failed` уровня ERROR с `error_type=system`;
+- метрики: растут `notification_requests_total{outcome="error"}` и
+  `status_class="5xx"`, `notification_files_created_total` не меняется.
+
+```bash
+NOTIFICATION_STORAGE_MODE=unavailable python -m uvicorn app.main:app --host 127.0.0.1 --port 8021 --no-access-log
+```
+
 ## Конфигурация
 
 | Переменная | По умолчанию | Назначение |
@@ -121,6 +147,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8021 --no-access-log
 | `MESSAGE_DIR` | `$DATA_DIR/messages` | файлы сообщений |
 | `PROCESSED_IDS_PATH` | `$DATA_DIR/processed_ids.json` | реестр обработанных ID |
 | `LOG_LEVEL` | `INFO` | уровень JSON-журнала |
+| `NOTIFICATION_STORAGE_MODE` | `normal` | `unavailable` — учебный отказ хранилища |
 
 Оба пути по умолчанию лежат в `DATA_DIR`: в контейнере достаточно подключить к
 `/app/var` один том, чтобы сохранить и сообщения, и реестр.
@@ -153,5 +180,8 @@ ls var/messages                                                     # один �
 не меняются), небезопасные `message_id`, неверное тело запроса, сохранение
 состояния после перезапуска приложения. `tests/test_observability.py`:
 `X-Request-ID`, поля JSON-журнала и уровни событий, формат `/metrics`, рост
-счётчиков outcome и отсутствие уникальных значений в метках. Каждый тест
+счётчиков outcome и отсутствие уникальных значений в метках.
+`tests/test_readiness.py`: `/health` и `/ready` в обычном и отказном режимах,
+отсутствие побочных эффектов readiness, 503 без файлов, рост `outcome=error`,
+ERROR с `error_type=system` и `request_id`, сохранность данных после отказа. Каждый тест
 работает во временном каталоге и с собственным реестром метрик.
