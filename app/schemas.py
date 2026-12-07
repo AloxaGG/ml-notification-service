@@ -50,7 +50,24 @@ class NotificationResponse(BaseModel):
 class ErrorResponse(BaseModel):
     status: str = Field(description="машиночитаемый код ошибки")
     detail: str = Field(description="сообщение для человека")
+    reason: str | None = Field(default=None, description="код причины (для 503)")
 
 
 class HealthResponse(BaseModel):
     status: str
+
+
+class ReadyResponse(BaseModel):
+    """Готовность обслуживать запросы. reason — короткий код при отказе."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"status": "ready"},
+                {"status": "not_ready", "reason": "storage_unavailable"},
+            ]
+        }
+    )
+
+    status: str = Field(description="ready или not_ready")
+    reason: str | None = Field(default=None, description="код причины, если not_ready")
