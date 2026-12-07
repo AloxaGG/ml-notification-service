@@ -16,4 +16,5 @@ RUN mkdir -p /app/var/messages
 
 EXPOSE 8001
 
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+# Журнал пишет само приложение (JSON Lines), поэтому access-лог uvicorn отключён
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
